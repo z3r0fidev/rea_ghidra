@@ -142,3 +142,32 @@ These were checked against code (and one by running it) after the agents reporte
 3. Once dependencies are installed: run `npm audit`, knip, the full test suite and Stryker against the Ghidra modules.
 4. Fork hygiene PR: re-identify the fork and gate or disable the release workflows.
 5. File upstream issues for P1 items 1–5.
+
+## Addendum: WS13 Ghidra bridge deep review (2026-12-01)
+
+This follow-up covers the roughly 70% of `bridge/ghidra/ReaGhidraBridge.java` that WS01 did not read, plus `ReaGhidraRiscvCallingConvention`, `MipsSoftFloat`, `PrepareDol`, `PrepareCom` and `bridge/nativeaot`. Every line in the assigned ranges was read. Brief: `13-DEEP_REVIEW_BRIEF.md`.
+
+| WS | Lines / files | Agent | C | H | M | L | I |
+|---|---|---|---|---|---|---|---|
+| 13A | 2232-4185: C declarations, type and signature edits, naming mutation | security-auditor | 0 | 0 | 1 | 6 | 2 |
+| 13B | 900-2165 and 4180-5310: memory, relocations, assembly, references, inventory | senior-code-reviewer | 0 | 0 | 4 | 6 | 2 |
+| 13C | 5310-7140: switch recovery, decompile-ahead, function boundaries, no-return | senior-code-reviewer | 0 | 0 | 5 | 10 | 1 |
+| 13D | 7130-9010 plus the smaller Java bridges | senior-code-reviewer | 0 | 0 | 3 | 11 | 4 |
+| **Total** | | | **0** | **0** | **13** | **33** | **9** |
+
+**Invariants confirmed by WS13:**
+- Caller C text can write types only under `/rea_caller_defined`.
+- All four mutation paths roll back on failure and are gated for read-only and Windows P0.
+- No loader preparer or calling-convention code writes program bytes.
+- Graph traversals terminate.
+- The decompiler lifecycle is sound.
+- The C tokenizer has no ReDoS.
+
+**Main themes:**
+1. **Unbounded result building in the bridge.** References, assembly, callers, xrefs, relocations (WS13B-001, WS13D-002) and function-boundary limitations (WS13C-007) are fully materialized before the TS reply cap applies. This is the same root cause as WS01-001, so a per-request output budget inside the bridge would fix all of them.
+2. **Memory retention.** Name, procedure and string inventories are never evicted (WS13B-002). Strings are copied once per reference (WS13D-001). Up to 64 read-ahead results are held strongly, plus up to 8 extra decompiler processes (WS13C-003). The Swift literal budget is derived from free heap (WS13D-003).
+3. **Lost partial facts on one exception.** One failing AArch64 relative-table recovery (WS13C-001), relocation read (WS13B-004) or rename (WS13A-001, the Java twin of WS09-004) fails the whole request and discards facts already computed.
+4. **Concurrency and cancellation.** Streaming writers can't be cancelled (WS13B-003). Decompile-ahead disposal waits only 10 s (WS13C-004).
+5. **Overstated certainty.** Some AArch64 mappings are labelled "high" without checking for relocation or writability (WS13C-002), and call coverage reports `complete` while callers are unknown.
+
+None of these is security-sensitive under upstream's SECURITY.md. They are ordinary bug and hardening reports and suitable for public upstream issues.
