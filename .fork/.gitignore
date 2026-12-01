@@ -1,1 +1,3 @@
 state/
+# Private security drafts: never commit (fork is public)
+upstream-issues/*PRIVATE*

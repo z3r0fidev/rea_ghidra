@@ -14,7 +14,7 @@
 - Layering is clean and there are no import cycles.
 
 Most of the risk sits in three areas:
-1. Size limits are missing on some request paths, and one regex is quadratic.
+1. Size limits are missing on some request paths.
 2. Loopback services trust any local process.
 3. The fork-specific gaps are its identity, Ghidra test coverage and the monolithic Java bridge.
 
@@ -50,7 +50,7 @@ These were checked against code (and one by running it) after the agents reporte
 |---|---|
 | WS07-001 | **Confirmed.** `serveStreamableHttp.ts:622-632`: a non-loopback bind needs only `allowedHosts`, and no authentication exists. Non-browser clients set the Host header freely. This only applies when an operator opts into a non-loopback bind. |
 | WS01-001 | **Confirmed.** `ReaGhidraBridge.java:1074-1111` accepts `length` up to 2^53−1 and buffers into an unbounded `ByteArrayOutputStream`. The read is only limited by how much initialized memory the program has. |
-| WS06-001 | **Confirmed by measurement.** The regex `/^[\u0000- ]+\|[\u0000- ]+$/gu` on `"a" + " "×N + "x"` took 176 ms at N=25k, 693 ms at 50k and 2,659 ms at 100k. That is quadratic, so about 1 MB would block for minutes. |
+| WS06-001 | Confirmed by measurement; security-sensitive; details withheld from this public fork and reported privately to upstream (SECURITY.md). |
 | WS12-001 | **Confirmed, re-rated Medium → Low.** `rm -rf` on `REA_CONFORMANCE_BUILD`. The value is developer-controlled, so this is a footgun rather than an exploitable path. |
 | WS12 note | **Refuted.** The docs say "27 read-only Ghidra operations" and that is correct: inventory has 17 − 2 naming = 15 and function has 14 − 2 mutating = 12. |
 
@@ -59,7 +59,7 @@ These were checked against code (and one by running it) after the agents reporte
 ### P1 — fix first
 1. **Unbounded `read_bytes` across providers**: WS01-001 (Ghidra Java), WS09-001 (Hopper Python) and the WS07 Low (no contract maximum). This is one root cause. Add a maximum `length` in the shared contract (`src/contracts/…`) and enforce it again in each bridge. A large read can currently use up Ghidra's 2 GB heap, and `OutOfMemoryError` is not caught per request, so the session dies.
 2. **HTTP MCP transport has no authentication**: WS07-001 (High, only on non-loopback). Either require a bearer token for any non-loopback bind or refuse such binds. Document that it must be loopback-only behind an authenticating proxy.
-3. **Quadratic trim regex on hostile JavaScript**: WS06-001 at `javascriptHostRequestRefusals.ts:30` and `htmlArtifactReferences.ts:76`. Replace it with a linear index-scan trim, or cap the literal length before matching.
+3. **WS06-001**: security-sensitive; details withheld from this public fork and reported privately to upstream (SECURITY.md).
 4. **Loopback services trust every local process**:
    - WS07-002: a new `initialize` evicts the live MCP session.
    - WS09-002: the Cutter bridge accepts a full-size frame before authentication and has 8 slots that can be exhausted.
@@ -67,7 +67,7 @@ These were checked against code (and one by running it) after the agents reporte
    - WS09-008: the Hopper bridge parses JSON before checking the token.
 
    Authenticate first, bound the pre-auth frame tightly, and require a session token before replacing a session.
-5. **Environment-server SSRF and file oracle**: WS07-003. `data/add` fetches `https://` and `file://` URIs with no private-address filter. Restrict the schemes and hosts, and make the error replies uniform.
+5. **WS07-003**: security-sensitive; details withheld from this public fork and reported privately to upstream (SECURITY.md).
 
 ### P2 — important
 6. **Fail-open integrity checks**:
