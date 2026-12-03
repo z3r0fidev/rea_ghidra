@@ -5,8 +5,8 @@
 `SECURITY.md` and `docs/reference/mcp-contracts.md` (Transports) state that HTTP MCP is plain HTTP with no client authentication, that the session ID is not an authentication boundary, and that the endpoint must stay in a trusted environment. This is a request to make that guidance enforceable. It is not a vulnerability report.
 
 ## Current behavior (source)
-- `src/server/http/serveStreamableHttp.ts:622-632`: a non-loopback bind is admitted when `allowedHosts` is configured. The Host/Origin allowlist defends against DNS rebinding from browsers, but any non-browser client can send an allowed `Host` header.
-- `src/server/http/serveStreamableHttp.ts:393-402` (`#openInitialize`): a new `initialize` closes the live session ("session replaced"). On loopback, any local process, including one under another OS account, can therefore evict the active session and inherit the shared provider and active-target state.
+- `src/server/http/serveStreamableHttp.ts:623-632`: a non-loopback bind is admitted when `allowedHosts` is configured, and since #15439 a loopback bind also admits declared hosts. The Host/Origin allowlist defends against DNS rebinding from browsers, but any non-browser client can send an allowed `Host` header; it is not client authentication.
+- `src/server/http/serveStreamableHttp.ts:390-401` (`#openInitialize`): a new `initialize` closes the live session ("session replaced"). On loopback, any local process, including one under another OS account, can therefore evict the active session and inherit the shared provider and active-target state.
 - `serveEnvironment` reuses the same transport for the environment server.
 
 ## Proposal
@@ -17,4 +17,4 @@
 ## Alternatives
 Keep the current behavior and document an authenticating reverse proxy recipe (for example Caddy or nginx with basic or mTLS auth) next to the non-loopback bind option.
 
-**Source revision:** `0e07a3c87`.
+**Source revision:** `8cacd2757`.

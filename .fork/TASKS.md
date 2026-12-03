@@ -19,4 +19,5 @@ Status legend: `[ ]` not started · `[~]` in progress · `[x]` done · `[!]` blo
 - 2026-12-01: Disclosure fixed. Redaction pushed (74682156a). Both private reports submitted to morluto/rea: GHSA-5j88-f3vf-23hr and GHSA-75rc-333j-6mqq (state: triage).
 - 2026-12-01: T2 done. WS13A-D cover the rest of ReaGhidraBridge.java plus the small Java bridges: 0C/0H/13M/33L/9I. Addendum is in SUMMARY.md.
 - 2026-12-01: T4 done with option A. GitHub Actions is disabled on the fork and the fork policy is in .fork/README.md. No upstream files were edited.
-- Open: public upstream issues #1, #2 and #5 are drafted but not filed (they need approval).
+- 2026-12-02: Public drafts refreshed against upstream 8cacd2757 and posted with approval: #1 as a comment on morluto/rea#15316 (TS-side fix already merged in #15583), #2 as morluto/rea#16160, #5 as morluto/rea#16161.
+- Open: watch #15316, #16160, #16161 and the two private advisories for maintainer responses.

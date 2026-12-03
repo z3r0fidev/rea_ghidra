@@ -21,3 +21,6 @@ How the routing was decided:
 
 ## Submitted
 - 2026-12-01: #3 and #4 submitted via private vulnerability reporting (GHSA-5j88-f3vf-23hr, GHSA-75rc-333j-6mqq), state: triage.
+- 2026-12-02: #1 posted as a comment on existing issue morluto/rea#15316 (already fixed on the TS side by #15583; comment asks for bridge-side limits): https://github.com/morluto/rea/issues/15316#issuecomment-7363391229
+- 2026-12-02: #2 filed as morluto/rea#16160 (design: optional HTTP MCP authentication).
+- 2026-12-02: #5 filed as morluto/rea#16161 (bug: bridge pre-auth bounds).
