@@ -21,6 +21,16 @@ _None._
 
 ## Completed
 
+### 2026-12-03 — upstream 0ce0bcf0f (360 commits) — SYNCED
+<!-- sync:done upstream=0ce0bcf0f -->
+- **Synced:** 2026-12-03 via merge commit `1843d38dc` (`git merge upstream/main`, clean, no conflicts). Approved by the user.
+- **Range:** `8cacd2757..0ce0bcf0f` · 360 commits (183+ refactor, 136+ test, 12 feat, 15 fix/perf, 11 build/docs) · 647 files changed (+39,091 / −15,439).
+- **Tags/releases:** none.
+- **Summary:** mostly refactors that pull shared code into helpers and shared test fixtures. Features: firmware MMIO decoding on more architectures (ARM/Xtensa literal pools; RISC-V/MIPS32/PowerPC/ARM64 split immediates), CPU/endianness/load-base candidates for firmware blobs, vector tables (ARM A/R, AVR, 68000), privileged-instruction classification; MCUboot and MetaTrader EX4/EX5 inspection; FreeBSD non-turbo build; Mistral Vibe client registration; OpenAPI same-document path item refs; persisted `REA_WABT_BIN_DIRECTORY`.
+- **Breaking:** `feat(firmware)!` `766c45de1`: `inspect_firmware_literal_pools` and `inspect_firmware_mmio_synthesis` are replaced by one tool, `inspect_firmware_mmio`.
+- **Deps / CI / build:** `package.json`/`package-lock.json` changed (`cross-spawn` 7.0.6→7.1.2; `isomorphic-git`, `knip`, `lint-staged`, `oxfmt`, `oxlint`, `oxlint-tsgolint`, `tsrs` minor bumps; new `build:direct` scripts; patched `tar` in the private Skills verifier). Workflows: `actions/checkout` 4→7, `release-please-action` 4→5 (no effect; Actions disabled on the fork). Run `npm ci` before local builds.
+- **Impact on fork:** low. No Ghidra code (`src/ghidra`, `bridge/ghidra`) and no `.fork/`/`.claude/` changes. `SECURITY.md`, `AGENTS.md`, `install.sh` unchanged.
+
 ### 2026-12-02 — upstream 8cacd2757 (556 commits) — SYNCED
 <!-- sync:done upstream=8cacd2757 -->
 - **Synced:** 2026-12-02 via merge commit `b85f31082` (`git merge upstream/main`, clean, no conflicts). Approved by the user.
