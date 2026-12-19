@@ -1,6 +1,6 @@
-import { t } from "./i18n.js";
-
 function initializePercentDemo() {
+  let t = (message) => message;
+
   const demo = document.querySelector("[data-percent-demo]");
   if (demo === null) return;
   const display = demo.querySelector("[data-percent-display]");
@@ -55,6 +55,15 @@ function initializePercentDemo() {
   demo.querySelector(".percent-operation").hidden = false;
   demo.querySelector(".percent-controls").hidden = false;
   render();
+  import("./i18n.js").then(
+    ({ t: translate }) => {
+      t = translate;
+      render();
+    },
+    (cause) => {
+      console.error("Percent demo translation failed", cause);
+    },
+  );
 }
 
 function initializeHomeNavigation() {
@@ -70,7 +79,6 @@ function initializeHomeNavigation() {
     .filter((entry) => entry.target !== null);
   if (entries.length === 0) return;
 
-  // CSS decides when there is room for a sidebar.
   let sidebarLayout = window.getComputedStyle(menu).position === "fixed";
   menu.open = sidebarLayout;
 
@@ -120,8 +128,16 @@ function initializeHomeNavigation() {
       updateLayout();
     });
   };
+  const isPlainClick = (event) =>
+    !event.defaultPrevented &&
+    event.button === 0 &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.altKey;
   entries.forEach(({ link, target }) => {
-    link.addEventListener("click", () => {
+    link.addEventListener("click", (event) => {
+      if (!isPlainClick(event)) return;
       if (!sidebarLayout) menu.open = false;
       const heading = target.querySelector("h2") ?? target;
       heading.setAttribute("tabindex", "-1");
@@ -130,7 +146,6 @@ function initializeHomeNavigation() {
       );
     });
   });
-  // The dropdown overlays the page, so let readers dismiss it directly.
   const summary = menu.querySelector("summary");
   const dismiss = () => {
     if (sidebarLayout || !menu.open) return false;
@@ -140,9 +155,11 @@ function initializeHomeNavigation() {
   menu.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && dismiss()) summary?.focus();
   });
-  document.addEventListener("pointerdown", (event) => {
+  const dismissOutside = (event) => {
     if (!menu.contains(event.target)) dismiss();
-  });
+  };
+  document.addEventListener("pointerdown", dismissOutside);
+  document.addEventListener("focusin", dismissOutside);
   window.addEventListener("scroll", schedulePosition, { passive: true });
   window.addEventListener("resize", schedulePosition, { passive: true });
   window.addEventListener("hashchange", schedulePosition);
@@ -150,5 +167,124 @@ function initializeHomeNavigation() {
   updateLayout();
 }
 
+function initializeShowcaseTabs() {
+  const root = document.querySelector("[data-showcase-tabs]");
+  if (root === null) return;
+  const tablist = root.querySelector('[role="tablist"]');
+  if (tablist === null) return;
+  const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+  const progress = root.querySelector(".showcase-progress");
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const duration = 7000;
+  let current = 0;
+  let animation = null;
+  let stoppedForInteraction = false;
+
+  const select = (index, focus) => {
+    current = (index + tabs.length) % tabs.length;
+    tabs.forEach((tab, position) => {
+      const selected = position === current;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      document.getElementById(tab.getAttribute("aria-controls")).hidden =
+        !selected;
+    });
+    if (focus) tabs[current].focus();
+  };
+
+  const stop = () => {
+    animation?.cancel();
+    animation = null;
+  };
+
+  const stopForInteraction = () => {
+    stoppedForInteraction = true;
+    stop();
+  };
+
+  const play = () => {
+    stop();
+    if (still.matches || stoppedForInteraction || document.hidden) return;
+    animation = progress.animate(
+      [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
+      { duration, easing: "linear" },
+    );
+    animation.onfinish = () => {
+      select(current + 1, false);
+      play();
+    };
+    if (root.matches(":hover")) animation.pause();
+  };
+
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => {
+      stopForInteraction();
+      select(index, false);
+    });
+    tab.addEventListener("keydown", (event) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+        return;
+      const rightStep = getComputedStyle(tablist).direction === "rtl" ? -1 : 1;
+      const target = {
+        ArrowRight: current + rightStep,
+        ArrowLeft: current - rightStep,
+        Home: 0,
+        End: tabs.length - 1,
+      }[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      stopForInteraction();
+      select(target, true);
+    });
+  });
+  const pause = () => animation?.pause();
+  const resume = () => {
+    if (!document.hidden && !root.matches(":hover")) animation?.play();
+  };
+  const syncVisibility = () => {
+    if (document.hidden) {
+      pause();
+      return;
+    }
+    if (animation === null) play();
+    else resume();
+  };
+  root.addEventListener("pointerenter", pause);
+  root.addEventListener("pointerleave", resume);
+  root.addEventListener("focusin", stopForInteraction);
+  still.addEventListener("change", () => {
+    if (still.matches) stop();
+    else play();
+  });
+  document.addEventListener("visibilitychange", syncVisibility);
+  tablist.hidden = false;
+  play();
+}
+
+function initializeHeroArt() {
+  const art = document.querySelector(".home-art");
+  if (art === null) return;
+  const video = art.querySelector("video");
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const syncPlayback = () => {
+    if (
+      reduced.matches ||
+      document.hidden ||
+      getComputedStyle(art).display === "none"
+    ) {
+      if (!video.paused) video.pause();
+      return;
+    }
+    if (video.ended || !video.paused) return;
+    video.play().catch(() => {});
+  };
+  syncPlayback();
+  reduced.addEventListener("change", syncPlayback);
+  window.addEventListener("website-theme-change", syncPlayback);
+  document.addEventListener("visibilitychange", syncPlayback);
+}
+
+initializeHeroArt();
 initializePercentDemo();
 initializeHomeNavigation();
+initializeShowcaseTabs();

@@ -1,3 +1,4 @@
+import { appendToMapList } from "../appendToMapList.js";
 import { readUint32At } from "../binaryContainer.js";
 import { CoverageAccumulator } from "../coverageAccumulator.js";
 import type { ArchitectureVariant } from "../architectureVariant.js";
@@ -24,18 +25,16 @@ import { decodeRiscvVectorSlots } from "./firmwareRiscvTrapVector.js";
 import type { SvdIrqLookupEntry } from "./firmwareSvdInterrupts.js";
 import {
   hex32,
+  svdInterruptNameFacts,
   type ArmVectorEntry,
   type FirmwareVectorArchitecture,
   type FirmwareVectorTable,
   type SharedHandlerGroup,
 } from "./firmwareVectorTable.js";
 
-/** InitialSP and Reset: the two words every ARM M-profile and M68K table begins with. */
 const POINTER_TABLE_REQUIRED_LEADING_SLOTS = 2;
-/** Number of architectural exception slots before external interrupt 0 on ARM M-profile. */
 const ARM_EXTERNAL_IRQ_BASE = 16;
 const WORD_BYTES = 4;
-/** Words left after the 32-bit address space ends. */
 const ADDRESS_SPACE_END = 0x1_0000_0000;
 
 type ArmSlotIdentity = Pick<
@@ -89,26 +88,11 @@ const decodeArmSlotIdentity = (
     };
   }
   const irqNumber = slotIndex - ARM_EXTERNAL_IRQ_BASE;
-  const svd = svdMap.get(irqNumber);
-  if (svd !== undefined && svd.primaryName !== null) {
-    return {
-      kind: "external_irq",
-      exception_number: slotIndex,
-      irq_number: irqNumber,
-      name: svd.primaryName,
-      name_basis: "explicit_profile",
-      peripheral_name: svd.primaryPeripheral,
-      ambiguous_profile_names: [],
-    };
-  }
   return {
     kind: "external_irq",
     exception_number: slotIndex,
     irq_number: irqNumber,
-    name: null,
-    name_basis: "observed_slot",
-    peripheral_name: null,
-    ambiguous_profile_names: svd ? [...svd.ambiguousNames] : [],
+    ...svdInterruptNameFacts(svdMap.get(irqNumber)),
   };
 };
 
@@ -163,11 +147,8 @@ const collectSharedHandlers = (
   targets: readonly { readonly slotIndex: number; readonly address: string }[],
 ): SharedHandlerGroup[] => {
   const byAddr = new Map<string, number[]>();
-  for (const item of targets) {
-    const list = byAddr.get(item.address);
-    if (list === undefined) byAddr.set(item.address, [item.slotIndex]);
-    else list.push(item.slotIndex);
-  }
+  for (const item of targets)
+    appendToMapList(byAddr, item.address, item.slotIndex);
   const groups: SharedHandlerGroup[] = [];
   for (const [target_code_address, slot_indices] of byAddr) {
     if (slot_indices.length >= 2) {
@@ -182,38 +163,25 @@ const collectSharedHandlers = (
   return groups;
 };
 
-const summarizeSvdBindings = (options: {
-  readonly supplied: boolean;
-  readonly activeIrqNumbers: readonly number[];
-  readonly svdMap: ReadonlyMap<number, SvdIrqLookupEntry>;
-}) => {
-  const { supplied, activeIrqNumbers, svdMap } = options;
-  if (!supplied) {
-    return {
-      supplied: false,
-      mapped_irq_count: 0,
-      ambiguous_irq_count: 0,
-      unmapped_active_irq_count: activeIrqNumbers.length,
-    };
-  }
-  // not-an-allowance: summary tallies over decoded vector entries
-  let mapped = 0;
-  // not-an-allowance: summary tallies over decoded vector entries
-  let ambiguous = 0;
-  // not-an-allowance: summary tallies over decoded vector entries
-  let unmapped = 0;
+const summarizeSvdBindings = (
+  options: Pick<ParseFirmwareVectorTableOptions, "svdSupplied" | "svdMap">,
+  activeIrqNumbers: readonly number[],
+) => {
+  const { svdSupplied: supplied, svdMap } = options;
+  const summary = {
+    supplied,
+    mapped_irq_count: 0,
+    ambiguous_irq_count: 0,
+    unmapped_active_irq_count: supplied ? 0 : activeIrqNumbers.length,
+  };
+  if (!supplied) return summary;
   for (const irq of activeIrqNumbers) {
     const hit = svdMap.get(irq);
-    if (hit === undefined) unmapped += 1;
-    else if (hit.primaryName !== null) mapped += 1;
-    else ambiguous += 1;
+    if (hit === undefined) summary.unmapped_active_irq_count += 1;
+    else if (hit.primaryName !== null) summary.mapped_irq_count += 1;
+    else summary.ambiguous_irq_count += 1;
   }
-  return {
-    supplied: true,
-    mapped_irq_count: mapped,
-    ambiguous_irq_count: ambiguous,
-    unmapped_active_irq_count: unmapped,
-  };
+  return summary;
 };
 
 export interface ParseFirmwareVectorTableOptions {
@@ -230,7 +198,6 @@ export interface ParseFirmwareVectorTableOptions {
   readonly tableBytes: Buffer;
   readonly svdSupplied: boolean;
   readonly svdMap: ReadonlyMap<number, SvdIrqLookupEntry>;
-  /** CMSIS-SVD declarations the profile parser could not bind. */
   readonly svdSkipped: readonly string[];
 }
 
@@ -303,7 +270,6 @@ const decodeArmVectorEntries = (
   return { entries, activeTargets, activeIrqs };
 };
 
-/** Minimum byte length required to decode the leading slots of `architecture`. */
 export const minimumVectorTableBytes = (
   architecture: FirmwareVectorArchitecture,
 ): number => {
@@ -312,23 +278,20 @@ export const minimumVectorTableBytes = (
   return POINTER_TABLE_REQUIRED_LEADING_SLOTS * WORD_BYTES;
 };
 
-interface ReportContext {
+interface TableHeaderContext {
   readonly options: ParseFirmwareVectorTableOptions;
   readonly baseAddress: number;
   readonly vtorUnsigned: number;
   readonly entryCount: number;
   readonly addressableEntries: number;
   readonly limitations: string[];
+}
+
+interface ReportContext extends TableHeaderContext {
   readonly anomalies: string[];
 }
 
-interface TableHeaderInput {
-  readonly options: ParseFirmwareVectorTableOptions;
-  readonly baseAddress: number;
-  readonly vtorUnsigned: number;
-  readonly entryCount: number;
-  readonly addressableEntries: number;
-  readonly limitations: string[];
+interface TableHeaderInput extends TableHeaderContext {
   readonly consumedBytes: number;
   readonly vtorAligned: boolean | null;
   readonly slotWidthLabel?: string;
@@ -358,30 +321,25 @@ const finalizeTableHeader = (input: TableHeaderInput) => {
     architecturalTableBytes === undefined
       ? availableFromOffset
       : Math.min(availableFromOffset, architecturalTableBytes);
+  const hasUndecodedSlots = decodedSlotBytes < effectiveTableBytes;
+  const omissionStart = hasUndecodedSlots ? decodedSlotBytes : consumedBytes;
+  const omissionEnd = hasUndecodedSlots
+    ? effectiveTableBytes
+    : availableFromOffset;
   const coverageAcc = new CoverageAccumulator().recordComplete();
-  if (customCapReason !== undefined) {
-    coverageAcc.recordOmission(customCapReason);
-    limitations.push(customCapReason);
-  } else if (decodedSlotBytes < effectiveTableBytes) {
-    const afterSlotsOffset = options.vectorTableOffset + decodedSlotBytes;
-    const omission =
+  let omission = customCapReason;
+  if (omission === undefined && omissionStart < omissionEnd) {
+    const afterSlotsOffset = options.vectorTableOffset + omissionStart;
+    omission =
       entryCount === addressableEntries && entryCount < options.maxEntries
         ? `Decoded ${String(entryCount)} slots (${String(consumedBytes)} bytes); later slots would lie past the end of the ${options.architecture === "avr" ? "AVR program" : "32-bit"} address space and were not interpreted.`
         : entryCount < options.maxEntries
-          ? `Decoded ${String(entryCount)} slots (${String(consumedBytes)} bytes); ${String(effectiveTableBytes - decodedSlotBytes)} trailing byte(s) past offset ${String(afterSlotsOffset)} do not form a complete ${slotWidthLabel} slot.`
-          : consumedBytes > decodedSlotBytes
-            ? `Decoded ${String(entryCount)} slot(s) (${String(decodedSlotBytes)} slot bytes; ${String(consumedBytes)} bytes examined) up to max_entries; ${String(effectiveTableBytes - decodedSlotBytes)} vector-table byte(s) past offset ${String(afterSlotsOffset)} were not decoded as vector slots.`
+          ? `Decoded ${String(entryCount)} slots (${String(consumedBytes)} bytes); ${String(omissionEnd - omissionStart)} trailing byte(s) past offset ${String(afterSlotsOffset)} do not form a complete ${slotWidthLabel} slot.`
+          : consumedBytes > omissionStart
+            ? `Decoded ${String(entryCount)} slot(s) (${String(omissionStart)} slot bytes; ${String(consumedBytes)} bytes examined) up to max_entries; ${String(omissionEnd - omissionStart)} vector-table byte(s) past offset ${String(afterSlotsOffset)} were not decoded as vector slots.`
             : `Decoded ${String(entryCount)} slots (${String(consumedBytes)} bytes) up to max_entries; bytes past offset ${String(afterSlotsOffset)} were not interpreted as vector slots.`;
-    coverageAcc.recordOmission(omission);
-    limitations.push(omission);
-  } else if (consumedBytes < availableFromOffset) {
-    const afterConsumedOffset = options.vectorTableOffset + consumedBytes;
-    const omission =
-      entryCount === addressableEntries && entryCount < options.maxEntries
-        ? `Decoded ${String(entryCount)} slots (${String(consumedBytes)} bytes); later slots would lie past the end of the ${options.architecture === "avr" ? "AVR program" : "32-bit"} address space and were not interpreted.`
-        : entryCount < options.maxEntries
-          ? `Decoded ${String(entryCount)} slots (${String(consumedBytes)} bytes); ${String(availableFromOffset - consumedBytes)} trailing byte(s) past offset ${String(afterConsumedOffset)} do not form a complete ${slotWidthLabel} slot.`
-          : `Decoded ${String(entryCount)} slots (${String(consumedBytes)} bytes) up to max_entries; bytes past offset ${String(afterConsumedOffset)} were not interpreted as vector slots.`;
+  }
+  if (omission !== undefined) {
     coverageAcc.recordOmission(omission);
     limitations.push(omission);
   }
@@ -403,6 +361,10 @@ const finalizeTableHeader = (input: TableHeaderInput) => {
       examined_bytes: consumedBytes,
       available_from_offset_bytes: availableFromOffset,
     },
+    initial_stack_pointer: null,
+    reset_code_address: null,
+    trap_entry_address: null,
+    riscv_table_shape: null,
   };
 };
 
@@ -444,26 +406,19 @@ const buildRiscvVectorReport = (ctx: ReportContext): FirmwareVectorTable => {
 
   return {
     ...header,
-    initial_stack_pointer: null,
-    reset_code_address: null,
     trap_entry_address: slots[0]?.target_code_address ?? null,
     riscv_table_shape: shape,
     riscv_slots: slots,
-    // Every slot with a jump target is an active target.
     recognized_riscv_slot_count: recognizedSlots,
     shared_handler_groups: collectSharedHandlers(activeTargets),
-    svd_interrupts: summarizeSvdBindings({
-      supplied: options.svdSupplied,
-      activeIrqNumbers: activeIrqs,
-      svdMap: options.svdMap,
-    }),
+    svd_interrupts: summarizeSvdBindings(options, activeIrqs),
     anomalies: ctx.anomalies,
     limitations,
   };
 };
 
 const buildArmArVectorReport = (ctx: ReportContext): FirmwareVectorTable => {
-  const { options, baseAddress, vtorUnsigned, anomalies, limitations } = ctx;
+  const { options, vtorUnsigned, anomalies, limitations } = ctx;
   const cappedEntries = Math.min(ctx.entryCount, ARM_AR_VECTOR_SLOT_COUNT);
   const vbarAligned = vtorUnsigned % ARM_AR_VBAR_ALIGNMENT_BYTES === 0;
   if (!vbarAligned) {
@@ -488,12 +443,8 @@ const buildArmArVectorReport = (ctx: ReportContext): FirmwareVectorTable => {
       ? `Decoded the ${String(ARM_AR_VECTOR_SLOT_COUNT)} architectural ARM A/R exception slots (examining ${String(consumedBytes)} bytes including referenced literal-pool words); bytes past offset ${String(options.vectorTableOffset + consumedBytes)} are outside the 8-slot exception table.`
       : undefined;
   const header = finalizeTableHeader({
-    options,
-    baseAddress,
-    vtorUnsigned,
+    ...ctx,
     entryCount: cappedEntries,
-    addressableEntries: ctx.addressableEntries,
-    limitations,
     consumedBytes,
     vtorAligned: vbarAligned,
     ...(customCap === undefined ? {} : { customCapReason: customCap }),
@@ -511,19 +462,11 @@ const buildArmArVectorReport = (ctx: ReportContext): FirmwareVectorTable => {
   }
   return {
     ...header,
-    initial_stack_pointer: null,
     reset_code_address: slots[0]?.target_code_address ?? null,
-    trap_entry_address: null,
-    riscv_table_shape: null,
     arm_ar_slots: slots,
     recognized_arm_ar_slot_count: activeTargets.length,
     shared_handler_groups: collectSharedHandlers(activeTargets),
-    svd_interrupts: {
-      supplied: options.svdSupplied,
-      mapped_irq_count: 0,
-      ambiguous_irq_count: 0,
-      unmapped_active_irq_count: 0,
-    },
+    svd_interrupts: summarizeSvdBindings(options, []),
     anomalies,
     limitations,
   };
@@ -533,6 +476,7 @@ const buildAvrVectorReport = (
   options: ParseFirmwareVectorTableOptions,
   baseAddress: number,
   vtorUnsigned: number,
+  addressableBytes: number,
 ): FirmwareVectorTable => {
   const anomalies = [...options.svdSkipped];
   const limitations: string[] = [];
@@ -544,7 +488,7 @@ const buildAvrVectorReport = (
   const decoded = decodeAvrVectorSlots({
     tableBytes: options.tableBytes,
     vectorTableOffset: options.vectorTableOffset,
-    baseAddress,
+    tableAddress: vtorUnsigned,
     maxEntries: options.maxEntries,
     ...(options.avrSlotBytes === undefined
       ? {}
@@ -554,29 +498,34 @@ const buildAvrVectorReport = (
   });
   const availableFromOffset =
     options.artifact.bytes - options.vectorTableOffset;
+  const addressableEntries =
+    decoded.slotBytes === null
+      ? decoded.slots.length
+      : Math.floor(addressableBytes / decoded.slotBytes);
   const trailingSlotBytes = availableFromOffset - decoded.decodedSlotBytes;
   const truncatedTrailingSlot =
     decoded.slotBytes !== null &&
     trailingSlotBytes > 0 &&
     trailingSlotBytes < decoded.slotBytes &&
     decoded.slots.length < options.maxEntries &&
-    decoded.slots.length < decoded.addressableEntries;
-  if (truncatedTrailingSlot && decoded.slotBytes !== null) {
+    decoded.slots.length < addressableEntries;
+  let partialSlotReason: string | undefined;
+  if (decoded.slotBytes === null && decoded.slots.length > 0) {
+    partialSlotReason =
+      "AVR vector slot width is ambiguous. Set avr_slot_bytes (2 or 4) and max_entries (including RESET) from the device layout.";
+    anomalies.push(partialSlotReason);
+  } else if (truncatedTrailingSlot) {
     anomalies.push(
       `Trailing ${String(trailingSlotBytes)} byte(s) at file offset ${String(options.vectorTableOffset + decoded.decodedSlotBytes)} form an incomplete ${String(decoded.slotBytes)}-byte AVR vector slot (truncated before full instruction).`,
     );
+    partialSlotReason = `Trailing ${String(trailingSlotBytes)} byte(s) at offset ${String(options.vectorTableOffset + decoded.decodedSlotBytes)} are shorter than one ${String(decoded.slotBytes)}-byte AVR vector slot and could not be decoded as a complete vector instruction.`;
   }
-  const partialSlotReason = decoded.widthAmbiguous
-    ? "AVR vector slot width (2 vs 4 bytes) is not established by observed bytes past RESET; pass avr_slot_bytes (2 or 4) to decode subsequent interrupt slots."
-    : truncatedTrailingSlot && decoded.slotBytes !== null
-      ? `Trailing ${String(trailingSlotBytes)} byte(s) at offset ${String(options.vectorTableOffset + decoded.decodedSlotBytes)} are shorter than one ${String(decoded.slotBytes)}-byte AVR vector slot and could not be decoded as a complete vector instruction.`
-      : undefined;
   const header = finalizeTableHeader({
     options,
     baseAddress,
     vtorUnsigned,
     entryCount: decoded.slots.length,
-    addressableEntries: decoded.addressableEntries,
+    addressableEntries,
     limitations,
     consumedBytes: decoded.consumedBytes,
     vtorAligned: null,
@@ -601,26 +550,19 @@ const buildAvrVectorReport = (
   }
   return {
     ...header,
-    initial_stack_pointer: null,
     reset_code_address: decoded.slots[0]?.target_code_address ?? null,
-    trap_entry_address: null,
-    riscv_table_shape: null,
     avr_slot_bytes: decoded.slotBytes,
     avr_slots: decoded.slots,
     recognized_avr_slot_count: decoded.activeTargets.length,
     shared_handler_groups: collectSharedHandlers(decoded.activeTargets),
-    svd_interrupts: summarizeSvdBindings({
-      supplied: options.svdSupplied,
-      activeIrqNumbers: decoded.activeIrqs,
-      svdMap: options.svdMap,
-    }),
+    svd_interrupts: summarizeSvdBindings(options, decoded.activeIrqs),
     anomalies,
     limitations,
   };
 };
 
 const buildM68kVectorReport = (ctx: ReportContext): FirmwareVectorTable => {
-  const { options, baseAddress, vtorUnsigned, anomalies, limitations } = ctx;
+  const { options, vtorUnsigned, anomalies, limitations } = ctx;
   const cappedEntries = Math.min(
     ctx.entryCount,
     M68K_MAX_ARCHITECTURAL_VECTORS,
@@ -648,16 +590,11 @@ const buildM68kVectorReport = (ctx: ReportContext): FirmwareVectorTable => {
       ? `Decoded all ${String(M68K_MAX_ARCHITECTURAL_VECTORS)} architectural M68000 exception vectors (1024 bytes); bytes past offset ${String(options.vectorTableOffset + consumedBytes)} lie outside the 1024-byte vector table.`
       : undefined;
   const header = finalizeTableHeader({
-    options,
-    baseAddress,
-    vtorUnsigned,
+    ...ctx,
     entryCount: decoded.entries.length,
-    addressableEntries: ctx.addressableEntries,
-    limitations,
     consumedBytes,
     vtorAligned: null,
     ...(customCap === undefined ? {} : { customCapReason: customCap }),
-    decodedSlotBytes: consumedBytes,
     architecturalTableBytes: M68K_MAX_ARCHITECTURAL_VECTORS * WORD_BYTES,
   });
   limitations.push(
@@ -674,16 +611,10 @@ const buildM68kVectorReport = (ctx: ReportContext): FirmwareVectorTable => {
     initial_stack_pointer: decoded.initialStackPointer,
     reset_code_address:
       resetEntry?.status === "active" ? resetEntry.target_code_address : null,
-    trap_entry_address: null,
-    riscv_table_shape: null,
     m68k_entries: decoded.entries,
     active_m68k_entry_count: decoded.activeTargets.length,
     shared_handler_groups: collectSharedHandlers(decoded.activeTargets),
-    svd_interrupts: summarizeSvdBindings({
-      supplied: options.svdSupplied,
-      activeIrqNumbers: decoded.activeIrqs,
-      svdMap: options.svdMap,
-    }),
+    svd_interrupts: summarizeSvdBindings(options, decoded.activeIrqs),
     anomalies,
     limitations,
   };
@@ -746,29 +677,20 @@ const buildArmVectorReport = (
     initial_stack_pointer: initialSpWord === null ? null : hex32(initialSpWord),
     reset_code_address:
       resetEntry?.status === "active" ? resetEntry.target_code_address : null,
-    trap_entry_address: null,
-    riscv_table_shape: null,
     arm_entries: entries,
     active_arm_entry_count: activeTargets.length,
     shared_handler_groups: collectSharedHandlers(activeTargets),
-    svd_interrupts: summarizeSvdBindings({
-      supplied: options.svdSupplied,
-      activeIrqNumbers: activeIrqs,
-      svdMap: options.svdMap,
-    }),
+    svd_interrupts: summarizeSvdBindings(options, activeIrqs),
     anomalies,
     limitations: ctx.limitations,
   };
 };
 
-/** Decode ARM M-profile, ARM A/R, RISC-V, AVR, or M68K interrupt/trap vector slots from `tableBytes`. */
 export const parseFirmwareVectorTable = (
-  options: ParseFirmwareVectorTableOptions,
+  input: ParseFirmwareVectorTableOptions,
 ): Result<FirmwareVectorTable, ParseFailureError<"malformed">> => {
-  const { artifact, architecture, vectorTableOffset, maxEntries, tableBytes } =
-    options;
-  const baseAddress =
-    Number.parseInt(options.baseAddressHex.slice(2), 16) >>> 0;
+  const { artifact, architecture, vectorTableOffset, maxEntries } = input;
+  const baseAddress = Number.parseInt(input.baseAddressHex.slice(2), 16) >>> 0;
   const minimumBytes = minimumVectorTableBytes(architecture);
   if (
     vectorTableOffset >= artifact.bytes ||
@@ -790,25 +712,34 @@ export const parseFirmwareVectorTable = (
       ),
     );
   }
+  const addressEnd =
+    architecture === "avr" ? AVR_PROGRAM_SPACE_END_BYTES : ADDRESS_SPACE_END;
+  const addressableBytes = addressEnd - vtorUnsigned;
+  if (addressableBytes <= 0) {
+    return err(
+      malformedInput(
+        "firmware-vector-table",
+        `AVR vector table address ${hex32(vtorUnsigned)} exceeds the 22-bit word (8 MiB byte) AVR program address space.`,
+      ),
+    );
+  }
+  const tableBytes = input.tableBytes.subarray(0, addressableBytes);
+  const options = { ...input, tableBytes };
   if (architecture === "avr") {
-    if (vtorUnsigned >= AVR_PROGRAM_SPACE_END_BYTES) {
-      return err(
-        malformedInput(
-          "firmware-vector-table",
-          `AVR vector table address ${hex32(vtorUnsigned)} exceeds the 22-bit word (8 MiB byte) AVR program address space.`,
-        ),
-      );
-    }
-    return ok(buildAvrVectorReport(options, baseAddress, vtorUnsigned));
+    return ok(
+      buildAvrVectorReport(
+        options,
+        baseAddress,
+        vtorUnsigned,
+        addressableBytes,
+      ),
+    );
   }
 
-  const addressableEntries = Math.floor(
-    (ADDRESS_SPACE_END - vtorUnsigned) / WORD_BYTES,
-  );
+  const addressableEntries = Math.floor(addressableBytes / WORD_BYTES);
   const entryCount = Math.min(
     maxEntries,
     Math.floor(tableBytes.length / WORD_BYTES),
-    addressableEntries,
   );
   const ctx: ReportContext = {
     options,

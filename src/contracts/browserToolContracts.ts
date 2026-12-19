@@ -56,7 +56,6 @@ import { evidenceResultOf } from "./toolOutputSchemaPrimitives.js";
 import { presentRootDiscriminator } from "../domain/schemaAnnotations.js";
 
 const listOutputSchema = evidenceResultOf(browserTargetListSchema);
-/** Page inspection with agent-budgeted delivery; detail never reaches the capture. */
 const inspectWebPageRequestSchema = inspectWebPageShapeSchema
   .extend({ detail: analysisDetailSchema })
   .superRefine(refineInspectWebPageInput);
@@ -188,7 +187,6 @@ const exampleScenarioCapture = () => ({
   ],
 });
 
-/** Passive browser reverse-engineering contracts. */
 export const BROWSER_TOOL_CONTRACTS = [
   {
     name: "list_browser_targets",
@@ -239,7 +237,7 @@ export const BROWSER_TOOL_CONTRACTS = [
       }),
     ),
     description:
-      'Recover a static chunk graph, route/endpoint candidates, vendor fingerprints and page-declared WebMCP metadata from JavaScript on one selected CDP page. May fetch source maps only from the target origin or explicitly selected origins; application JavaScript is not executed. detail summary retains complete Evidence; view {kind: "web-bundle", collection: "endpoints"} selects endpoint rows, and javascript-routes views select route patterns/occurrences/sources/unknowns. Read later pages with inspect_analysis_view. Static candidates do not establish runtime reachability or a complete route set.',
+      'Recover a static chunk graph, route/endpoint candidates, vendor fingerprints and page-declared WebMCP metadata from JavaScript on one selected CDP page. May fetch source maps only from the target origin or explicitly selected origins; application JavaScript is not executed. Omitted detail returns complete Evidence inline when it fits the agent result budget and can return its retained summary above the budget. detail complete requests full inline delivery. detail summary retains complete Evidence; view {kind: "web-bundle", collection: "endpoints"} selects endpoint rows, and javascript-routes views select route patterns/occurrences/sources/unknowns. Read later pages with inspect_analysis_view. Static candidates do not establish runtime reachability or a complete route set.',
     kind: "browser-provider",
     inputSchema: analyzeWebBundleRequestSchema,
     outputSchema: bundleOutputSchema,
@@ -304,6 +302,7 @@ export const BROWSER_TOOL_CONTRACTS = [
     ...toolContractMetadata("compare_web_captures", evidenceEffects),
     description:
       'Compare two passive page inspections or two recorded browser scenarios. For passive captures, pass before/after with each inspect_web_page capture in inspection and an optional discover_webmcp_tools result in webmcp. For scenarios, pass before_scenario/after_scenario capture_browser_scenario results; use exactly one input group. Each capture is its complete normalized_result or {kind: "retained-evidence", evidence_id} naming the retained producer Evidence or its inspect_analysis_view summary, so a summarized capture need not be resent. Returns artifact differences and alignment failures. Scenario steps align by exact IDs; optional literal normalization is recorded. HTTP requests and ordered WebSocket streams are compared without inventing stable identities for same-URL connections. Missing or truncated Evidence never proves equality.',
+    availability: "standalone",
     kind: "browser-provider",
     inputSchema: browserCaptureComparisonRequestSchema,
     outputSchema: captureDiffOutputSchema,
@@ -351,7 +350,8 @@ export const BROWSER_TOOL_CONTRACTS = [
     cli: true,
     ...toolContractMetadata("compare_web_screenshots", evidenceEffects),
     description:
-      "Compare two self-verifying PNG screenshot artifacts with local pixel metrics. Returns exact changed-pixel ratios and channel deltas without OCR or external services.",
+      "Compare two self-verifying PNG screenshot artifacts with local pixel metrics, changed-pixel bounds, and optional rectangular regions in PNG pixels. Returns whole-image and per-region ratios and channel deltas without OCR or external services.",
+    availability: "standalone",
     kind: "browser-provider",
     inputSchema: compareWebScreenshotsInputSchema,
     outputSchema: screenshotDiffOutputSchema,
@@ -362,6 +362,7 @@ export const BROWSER_TOOL_CONTRACTS = [
           before: exampleScreenshot(),
           after: exampleScreenshot(),
           channel_threshold: 0,
+          regions: [{ x: 0, y: 0, width: 1, height: 1 }],
         },
       },
     ],

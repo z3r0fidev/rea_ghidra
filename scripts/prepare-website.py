@@ -4,10 +4,14 @@ from io import BytesIO
 from pathlib import Path
 import json
 import sys
+from urllib.parse import urljoin
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from website import SOCIAL_FIGURES, SITE_ORIGIN, indexable_pages, page_url, write_download_member
+from website import (
+    HeadTitleParser, REDIRECT_ROUTES, SOCIAL_FIGURES, SITE_ORIGIN,
+    head_meta_keys, indexable_pages, page_url, write_download_member,
+)
 from website_agents import prepare_discovery, prepare_markdown
 
 
@@ -60,7 +64,7 @@ def prepare_images(site):
 
     with Image.open(artwork / "rea-social-preview.png") as original:
         default = ImageOps.fit(original.convert("RGB"), (1200, 630), method=Image.Resampling.LANCZOS)
-        default.save(site / "assets/social-card.png", optimize=True)
+        default.save(site / "assets/rea-social-card.png", optimize=True)
 
     directory = site / "assets/share"
     directory.mkdir(exist_ok=True)
@@ -83,53 +87,177 @@ def prepare_notes_example(site):
     print(f"Prepared examples/notes-example.zip ({len(EXAMPLE_FILES)} files).")
 
 
+def site_identity(description):
+    """Name the site and the product for search engines on the English homepage only."""
+    root = f"{SITE_ORIGIN}/"
+    return [
+        {
+            "@type": "WebSite", "url": root,
+            "name": "REA", "alternateName": ["Reverse Engineer Anything", "rea.tools"],
+        },
+        {
+            "@type": "SoftwareApplication", "url": root,
+            "name": "REA", "alternateName": "Reverse Engineer Anything",
+            "description": description,
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "macOS, Linux, Windows",
+            "license": "https://opensource.org/license/mit",
+            "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+            "sameAs": [
+                "https://github.com/morluto/rea",
+                "https://www.npmjs.com/package/rea-agents",
+                "https://x.com/reatools",
+            ],
+        },
+    ]
+
+
+def breadcrumb_list(source, url):
+    """Describe the page's visible breadcrumb trail, in its own language, for search results."""
+    from bs4 import BeautifulSoup, Comment
+
+    def inactive(node):
+        return (
+            node.name in ("template", "script", "style")
+            or node.has_attr("hidden")
+            or (node.get("aria-hidden") or "").lower() == "true"
+        )
+
+    document = BeautifulSoup(source, "html5lib")
+    trail = next(
+        (
+            node for node in document.find_all("p", class_="breadcrumb")
+            if not inactive(node) and not any(inactive(parent) for parent in node.parents)
+        ),
+        None,
+    )
+    if trail is None:
+        return None
+    for hidden in trail.find_all(inactive):
+        if hidden.parent is not None:
+            hidden.decompose()
+    for line_break in trail.find_all("br"):
+        line_break.replace_with(" ")
+    links = [
+        (link, name) for link in trail.find_all("a", href=True)
+        if (name := " ".join(link.get_text().split()))
+    ]
+    if not links:
+        return None
+    following = "".join(
+        node.get_text() if hasattr(node, "get_text") else str(node) for node in links[-1][0].next_siblings
+        if not isinstance(node, Comment)
+    )
+    current = " ".join(following.split()).lstrip("/ ").strip()
+    if not current:
+        return None
+    items = [{"name": name, "item": urljoin(url, link["href"])} for link, name in links]
+    items.append({"name": current})
+    return {
+        "@type": "BreadcrumbList",
+        "itemListElement": [{"@type": "ListItem", "position": n, **item} for n, item in enumerate(items, 1)],
+    }
+
+
+class SharingHeadParser(HeadTitleParser):
+    """Collect the active metadata used by search images and redirect pages."""
+
+    def __init__(self, source):
+        super().__init__()
+        self.lang = None
+        self.meta_tags = []
+        self.feed(source)
+
+    def handle_starttag(self, tag, attrs):
+        if (
+            tag == "html" and self.lang is None and self.head_end_position is None
+            and not self.body_started and not self.template_depth
+        ):
+            self.lang = dict(attrs).get("lang") or ""
+        super().handle_starttag(tag, attrs)
+
+    def handle_head_tag(self, tag, attrs):
+        if tag == "meta":
+            attributes = {name: value or "" for name, value in attrs}
+            name, property_key = head_meta_keys(attributes)
+            if property_key.startswith("og:") or name.startswith("twitter:"):
+                self.meta_tags.append((property_key, attributes))
+
+
 def prepare_search_images(site):
-    from bs4 import BeautifulSoup
     for path in site.rglob("*.html"):
         source = path.read_text(encoding="utf-8")
-        head = BeautifulSoup(source.partition("</head>")[0], "html.parser")
-        fields = {tag["property"]: tag["content"] for tag in head.select("meta[property][content]")}
+        head = SharingHeadParser(source)
+        end = head.head_end_offset(source)
+        if end is None:
+            continue
+        fields = {key: attrs["content"] for key, attrs in head.meta_tags if "content" in attrs}
         if "og:image" not in fields:
             continue
+        missing = [
+            key for key in ("og:image", "og:url", "og:title", "og:type")
+            if not fields.get(key, "").strip()
+        ]
+        lang = head.lang
+        if not lang or not lang.strip():
+            missing.append("<html lang>")
+        needs_description = fields.get("og:type") == "article" or fields.get("og:url") == f"{SITE_ORIGIN}/"
+        if needs_description and not fields.get("og:description", "").strip():
+            missing.append("og:description")
+        if missing:
+            label = path.relative_to(site).as_posix()
+            raise ValueError(f"{label}: incomplete sharing metadata: {', '.join(missing)}")
         url = fields["og:url"]
         data = {
-            "@context": "https://schema.org", "@type": "WebPage", "url": url,
-            "name": fields["og:title"], "inLanguage": head.html["lang"],
+            "@type": "WebPage", "url": url,
+            "name": fields["og:title"], "inLanguage": lang,
             "primaryImageOfPage": fields["og:image"],
         }
+        breadcrumb = breadcrumb_list(source, url)
+        if breadcrumb:
+            data["breadcrumb"] = breadcrumb
         if fields["og:type"] == "article":
             data["mainEntity"] = {
                 "@type": "BlogPosting", "headline": fields["og:title"],
                 "description": fields["og:description"], "image": fields["og:image"],
                 "mainEntityOfPage": url,
             }
+        if url == f"{SITE_ORIGIN}/":
+            data = {"@graph": [data, *site_identity(fields["og:description"])]}
+        data = {"@context": "https://schema.org", **data}
         payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
-        path.write_text(source.replace("</head>", f'<script type="application/ld+json">{payload}</script>\n  </head>', 1), encoding="utf-8")
+        markup = f'<script type="application/ld+json">{payload}</script>\n  '
+        path.write_text(source[:end] + markup + source[end:], encoding="utf-8")
 
 
 def prepare_redirects(site):
     """Publish permanent Cloudflare redirects and equivalent static Pages links."""
-    routes = {
-        "showcases": ("showcase", "REA showcases"),
-        "environments": ("guides/rl-environments", "Build RL environments"),
-    }
     from bs4 import BeautifulSoup
+
+    redirects = site / "_redirects"
+    if redirects.exists() or redirects.is_symlink():
+        raise FileExistsError(f"Cannot overwrite authored redirect rules: {redirects}")
     rules = []
-    for alias, (target, title) in routes.items():
+    pages = {}
+    serializer = BeautifulSoup("", "html.parser")
+    for alias, (target, title) in REDIRECT_ROUTES.items():
         rules.extend(f"/{alias}{suffix} /{target}/ 301" for suffix in ("", "/"))
         directory = site / alias
-        directory.mkdir()
-        destination = BeautifulSoup((site / target / "index.html").read_text(encoding="utf-8").partition("</head>")[0], "html.parser")
-        sharing = "\n".join(str(tag) for tag in destination.select('meta[property^="og:"], meta[name^="twitter:"]'))
-        directory.joinpath("index.html").write_text(
+        if directory.exists() or directory.is_symlink():
+            raise FileExistsError(f"Cannot replace existing redirect directory: {directory}")
+        destination = SharingHeadParser((site / target / "index.html").read_text(encoding="utf-8"))
+        sharing = "\n".join(str(serializer.new_tag("meta", attrs=attrs)) for _, attrs in destination.meta_tags)
+        pages[directory] = (
             f'<!doctype html><html lang="en"><head><meta charset="utf-8">\n'
             f'<title>{title}</title><meta name="robots" content="noindex">\n'
             f'<link rel="canonical" href="{SITE_ORIGIN}/{target}/">\n'
             f'{sharing}\n<meta http-equiv="refresh" content="0; url=../{target}/"></head>\n'
-            f'<body><h1><a href="../{target}/">{title}</a></h1></body></html>\n',
-            encoding="utf-8",
+            f'<body><h1><a href="../{target}/">{title}</a></h1></body></html>\n'
         )
-    (site / "_redirects").write_text("\n".join(rules) + "\n", encoding="utf-8")
+    for directory, markup in pages.items():
+        directory.mkdir()
+        (directory / "index.html").write_text(markup, encoding="utf-8")
+    redirects.write_text("\n".join(rules) + "\n", encoding="utf-8")
 
 
 def prepare_assets(site):

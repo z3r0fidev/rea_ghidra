@@ -10,7 +10,17 @@ import type {
   ModelArtifactPartial,
 } from "./modelArtifact.js";
 
-/** One Evidence interpretation for success and observations retained by file finalization failures. */
+const modelEvidenceParameters = (parameters: ModelArtifactInput) => ({
+  path: parameters.path,
+  hash: parameters.hash,
+  ...(parameters.max_pickle_opcodes === undefined
+    ? {}
+    : { max_pickle_opcodes: parameters.max_pickle_opcodes }),
+  ...(parameters.max_pickle_memo_entries === undefined
+    ? {}
+    : { max_pickle_memo_entries: parameters.max_pickle_memo_entries }),
+});
+
 export const createModelArtifactEvidence = (
   report: ModelArtifact | ModelArtifactPartial,
   provider: EvidenceProvider,
@@ -30,12 +40,12 @@ export const createModelArtifactEvidence = (
     provider,
     {
       operation: "inspect_model_artifact",
-      parameters: { path: parameters.path, hash: parameters.hash },
+      parameters: modelEvidenceParameters(parameters),
       result: report,
       confidence: "observed",
       locations: [
         { kind: "artifact-path", path: source.path },
-        ...(interrupted
+        ...(interrupted || report.format === "pytorch-zip"
           ? []
           : [
               {

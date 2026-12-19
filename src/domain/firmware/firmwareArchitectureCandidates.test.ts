@@ -49,7 +49,6 @@ const buildMinimalElfHeader = (options: {
 const buildCortexMImage = (options?: {
   readonly baseAddress?: number;
   readonly headerPadBytes?: number;
-  /** Fill reserved slots 7-10 with a handler, as the Pico SDK does. */
   readonly reservedHandler?: boolean;
 }): Buffer => {
   const base = options?.baseAddress ?? 0x08000000;
@@ -57,17 +56,16 @@ const buildCortexMImage = (options?: {
   const image = Buffer.alloc(pad + 512, 0);
   if (pad > 0) image.fill(0xaa, 0, pad);
   const vt = pad;
-  image.writeUInt32LE(0x20020000, vt + 0); // Initial SP in SRAM
-  image.writeUInt32LE((base + vt + 0x100) | 1, vt + 4); // Reset
+  image.writeUInt32LE(0x20020000, vt + 0);
+  image.writeUInt32LE((base + vt + 0x100) | 1, vt + 4);
   image.writeUInt32LE((base + vt + 0x120) | 1, vt + 8); // NMI
-  image.writeUInt32LE((base + vt + 0x124) | 1, vt + 12); // HardFault
-  image.writeUInt32LE((base + vt + 0x130) | 1, vt + 44); // SVCall
-  image.writeUInt32LE((base + vt + 0x138) | 1, vt + 56); // PendSV
-  image.writeUInt32LE((base + vt + 0x140) | 1, vt + 60); // SysTick
+  image.writeUInt32LE((base + vt + 0x124) | 1, vt + 12);
+  image.writeUInt32LE((base + vt + 0x130) | 1, vt + 44);
+  image.writeUInt32LE((base + vt + 0x138) | 1, vt + 56);
+  image.writeUInt32LE((base + vt + 0x140) | 1, vt + 60);
   if (options?.reservedHandler === true)
     for (const slot of [7, 8, 9, 10])
       image.writeUInt32LE((base + vt + 0x144) | 1, vt + slot * 4);
-  // Emit a few Thumb functions: push {r4, lr} (0xb510), nop (0xbf00), pop {r4, pc} (0xbd10), bx lr (0x4770)
   for (let i = 0; i < 6; i += 1) {
     const fnOff = vt + 0x100 + i * 8;
     image.writeUInt16LE(0xb510, fnOff);
@@ -78,10 +76,19 @@ const buildCortexMImage = (options?: {
   return image;
 };
 
+const scanFixture = (path: string, digestDigit: string, prefixBytes: Buffer) =>
+  scanFirmwareArchitectureCandidates({
+    artifact: {
+      path,
+      sha256: digestDigit.repeat(64),
+      bytes: prefixBytes.length,
+    },
+    prefixBytes,
+  });
+
 describe("scanFirmwareArchitectureCandidates", () => {
   it("parses embedded U-Boot uImage headers at non-zero offsets and qualifies payload-relative addresses", async () => {
     const prefix = Buffer.alloc(256, 0xff);
-    // arch=5 (mips), compression=3 (lzma)
     const uimage = buildUImage({
       arch: 5,
       compression: 3,
@@ -91,14 +98,7 @@ describe("scanFirmwareArchitectureCandidates", () => {
       payload: Buffer.from("compressed-payload-bytes"),
     });
     const combined = Buffer.concat([prefix, uimage]);
-    const report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/router.bin",
-        sha256: "a".repeat(64),
-        bytes: combined.length,
-      },
-      prefixBytes: combined,
-    });
+    const report = await scanFixture("/tmp/router.bin", "a", combined);
 
     expect(firmwareArchitectureCandidatesSchema.safeParse(report).success).toBe(
       true,
@@ -159,14 +159,11 @@ describe("scanFirmwareArchitectureCandidates", () => {
       Buffer.alloc(64, 0),
       armLe,
     ]);
-    const majorityReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/rootfs.bin",
-        sha256: "b".repeat(64),
-        bytes: majorityBlob.length,
-      },
-      prefixBytes: majorityBlob,
-    });
+    const majorityReport = await scanFixture(
+      "/tmp/rootfs.bin",
+      "b",
+      majorityBlob,
+    );
     expect(majorityReport.elf_census.consensus).toBe("majority");
     expect(majorityReport.candidates[0]).toMatchObject({
       cpu_family: "mips",
@@ -177,14 +174,7 @@ describe("scanFirmwareArchitectureCandidates", () => {
     });
 
     const tiedBlob = Buffer.concat([mipsBe1, Buffer.alloc(32, 0), armLe]);
-    const tiedReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/mixed.bin",
-        sha256: "c".repeat(64),
-        bytes: tiedBlob.length,
-      },
-      prefixBytes: tiedBlob,
-    });
+    const tiedReport = await scanFixture("/tmp/mixed.bin", "c", tiedBlob);
     expect(tiedReport.elf_census.consensus).toBe("mixed");
     expect(
       tiedReport.candidates.some((c) => c.detector === "embedded-elf-census"),
@@ -193,20 +183,12 @@ describe("scanFirmwareArchitectureCandidates", () => {
       tiedReport.limitations.some((l) => l.includes("no strict majority")),
     ).toBe(true);
 
-    // x32 ABI (ELFCLASS32 + EM_X86_64 = 62) retains elf_class 32 in tallies while deriving 64-bit decoder hints.
     const x32Elf = buildMinimalElfHeader({
       elfClass: 32,
       littleEndian: true,
       machine: 62, // EM_X86_64
     });
-    const x32Report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/x32.elf",
-        sha256: "d".repeat(64),
-        bytes: x32Elf.length,
-      },
-      prefixBytes: x32Elf,
-    });
+    const x32Report = await scanFixture("/tmp/x32.elf", "d", x32Elf);
     expect(x32Report.elf_census.tallies[0]).toMatchObject({
       machine: 62,
       cpu_family: "x86_64",
@@ -225,7 +207,6 @@ describe("scanFirmwareArchitectureCandidates", () => {
     });
     expect(x32Report.candidates[0]?.rationale).toContain("ELFCLASS32");
 
-    // Distinct ELF e_machine buckets beyond MAX_RETAINED_ELF_TALLIES remain bounded inline while preserving full consensus counts.
     const distinctBuckets = MAX_RETAINED_ELF_TALLIES + 18;
     const manyElfParts: Buffer[] = [];
     for (let m = 1; m <= distinctBuckets; m += 1) {
@@ -238,14 +219,11 @@ describe("scanFirmwareArchitectureCandidates", () => {
       );
     }
     const manyElfBlob = Buffer.concat(manyElfParts);
-    const manyElfReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/many-elf-machines.bin",
-        sha256: "e".repeat(64),
-        bytes: manyElfBlob.length,
-      },
-      prefixBytes: manyElfBlob,
-    });
+    const manyElfReport = await scanFixture(
+      "/tmp/many-elf-machines.bin",
+      "e",
+      manyElfBlob,
+    );
     expect(
       firmwareArchitectureCandidatesSchema.safeParse(manyElfReport).success,
     ).toBe(true);
@@ -265,14 +243,7 @@ describe("scanFirmwareArchitectureCandidates", () => {
 describe("scanFirmwareArchitectureCandidates Cortex-M vector tables", () => {
   it("detects ARM M-profile vector tables and derives STM32 0x08000000 and RP2040 0x10000000+0x100 load bases", async () => {
     const stm32 = buildCortexMImage({ baseAddress: 0x08000000 });
-    const stmReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/stm32.bin",
-        sha256: "d".repeat(64),
-        bytes: stm32.length,
-      },
-      prefixBytes: stm32,
-    });
+    const stmReport = await scanFixture("/tmp/stm32.bin", "d", stm32);
     const vtCandidate = stmReport.candidates.find(
       (c) => c.detector === "cortex-m-vector-table",
     );
@@ -300,17 +271,10 @@ describe("scanFirmwareArchitectureCandidates Cortex-M vector tables", () => {
 
     const rp2040 = buildCortexMImage({
       baseAddress: 0x10000000,
-      headerPadBytes: 0x100, // 256-byte boot2 stage
+      headerPadBytes: 0x100,
       reservedHandler: true,
     });
-    const rpReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/rp2040.bin",
-        sha256: "e".repeat(64),
-        bytes: rp2040.length,
-      },
-      prefixBytes: rp2040,
-    });
+    const rpReport = await scanFixture("/tmp/rp2040.bin", "e", rp2040);
     const rpVt = rpReport.candidates.find(
       (c) => c.detector === "cortex-m-vector-table",
     );
@@ -324,17 +288,13 @@ describe("scanFirmwareArchitectureCandidates Cortex-M vector tables", () => {
       vector_table_address: "0x10000100",
     });
 
-    // A reserved slot outside the Reset region is not an M-profile table.
     const foreign = buildCortexMImage({ baseAddress: 0x08000000 });
     foreign.writeUInt32LE(0x20000001, 32);
-    const foreignReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/foreign-reserved.bin",
-        sha256: "f".repeat(64),
-        bytes: foreign.length,
-      },
-      prefixBytes: foreign,
-    });
+    const foreignReport = await scanFixture(
+      "/tmp/foreign-reserved.bin",
+      "f",
+      foreign,
+    );
     expect(
       foreignReport.candidates.some(
         (c) => c.detector === "cortex-m-vector-table",
@@ -343,31 +303,22 @@ describe("scanFirmwareArchitectureCandidates Cortex-M vector tables", () => {
   });
 });
 
-/** An ESP-IDF image: header, one segment header and 16 bytes of data. */
 const buildEspImage = (chipId: number, entry: number): Buffer => {
   const image = Buffer.alloc(24 + 8 + 16, 0);
-  image[0] = 0xe9; // magic
-  image[1] = 1; // segment count
+  image[0] = 0xe9;
+  image[1] = 1;
   image[2] = 2; // DIO
-  image[3] = 0x20; // 4 MiB, 40 MHz
+  image[3] = 0x20;
   image.writeUInt32LE(entry, 4);
-  image[8] = 0xee; // wp_pin
+  image[8] = 0xee;
   image.writeUInt16LE(chipId, 12);
-  image.writeUInt32LE(0x3fff0000, 24); // load address
-  image.writeUInt32LE(16, 28); // segment length
+  image.writeUInt32LE(0x3fff0000, 24);
+  image.writeUInt32LE(16, 28);
   return image;
 };
 
 describe("scanFirmwareArchitectureCandidates ESP-IDF image headers", () => {
-  const scan = (bytes: Buffer) =>
-    scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/esp.bin",
-        sha256: "a".repeat(64),
-        bytes: bytes.length,
-      },
-      prefixBytes: bytes,
-    });
+  const scan = (bytes: Buffer) => scanFixture("/tmp/esp.bin", "a", bytes);
 
   it.each([
     [0x0000, "esp32", "xtensa"],
@@ -418,18 +369,11 @@ describe("scanFirmwareArchitectureCandidates instruction census and controls", (
     const aarch64 = Buffer.alloc(128, 0);
     for (let i = 0; i < 5; i += 1) {
       const base = i * 16;
-      aarch64.writeUInt32LE(0xa9bf7bfd, base); // stp x29, x30, [sp, #-16]!
-      aarch64.writeUInt32LE(0xd503233f, base + 4); // paciasp
-      aarch64.writeUInt32LE(0xd65f03c0, base + 8); // ret
+      aarch64.writeUInt32LE(0xa9bf7bfd, base);
+      aarch64.writeUInt32LE(0xd503233f, base + 4);
+      aarch64.writeUInt32LE(0xd65f03c0, base + 8);
     }
-    const arm64Report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/bl31.bin",
-        sha256: "1".repeat(64),
-        bytes: aarch64.length,
-      },
-      prefixBytes: aarch64,
-    });
+    const arm64Report = await scanFixture("/tmp/bl31.bin", "1", aarch64);
     expect(arm64Report.instruction_census.leader_profile_id).toBe("arm64-le");
     expect(arm64Report.instruction_census.margin_hits).toBeGreaterThanOrEqual(
       10,
@@ -453,18 +397,11 @@ describe("scanFirmwareArchitectureCandidates instruction census and controls", (
     const ppc = Buffer.alloc(128, 0);
     for (let i = 0; i < 4; i += 1) {
       const base = i * 16;
-      ppc.writeUInt32BE(0x9421ffe0, base); // stwu r1, -32(r1)
-      ppc.writeUInt32BE(0x7c0802a6, base + 4); // mflr r0
-      ppc.writeUInt32BE(0x4e800020, base + 8); // blr
+      ppc.writeUInt32BE(0x9421ffe0, base);
+      ppc.writeUInt32BE(0x7c0802a6, base + 4);
+      ppc.writeUInt32BE(0x4e800020, base + 8);
     }
-    const ppcReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/uboot-ppc.bin",
-        sha256: "2".repeat(64),
-        bytes: ppc.length,
-      },
-      prefixBytes: ppc,
-    });
+    const ppcReport = await scanFixture("/tmp/uboot-ppc.bin", "2", ppc);
     expect(ppcReport.instruction_census.leader_profile_id).toBe("powerpc-be");
     expect(ppcReport.candidates[0]).toMatchObject({
       cpu_family: "powerpc",
@@ -476,22 +413,18 @@ describe("scanFirmwareArchitectureCandidates instruction census and controls", (
       },
     });
 
-    // Shared PPC32/PPC64 mflr r0 + blr sequences keep word_size unknown rather than claiming 32-bit PPC.
     const ppc64Shared = Buffer.alloc(128, 0);
     for (let i = 0; i < 6; i += 1) {
       const base = i * 16;
-      ppc64Shared.writeUInt32BE(0xf821ffe1, base); // stdu r1, -32(r1)
-      ppc64Shared.writeUInt32BE(0x7c0802a6, base + 4); // mflr r0
-      ppc64Shared.writeUInt32BE(0x4e800020, base + 8); // blr
+      ppc64Shared.writeUInt32BE(0xf821ffe1, base);
+      ppc64Shared.writeUInt32BE(0x7c0802a6, base + 4);
+      ppc64Shared.writeUInt32BE(0x4e800020, base + 8);
     }
-    const ppc64Report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/skiboot-ppc64.bin",
-        sha256: "2".repeat(64),
-        bytes: ppc64Shared.length,
-      },
-      prefixBytes: ppc64Shared,
-    });
+    const ppc64Report = await scanFixture(
+      "/tmp/skiboot-ppc64.bin",
+      "2",
+      ppc64Shared,
+    );
     expect(ppc64Report.candidates[0]).toMatchObject({
       cpu_family: "powerpc",
       word_size: "unknown",
@@ -515,14 +448,7 @@ describe("scanFirmwareArchitectureCandidates instruction census and controls", (
       ["zeros", Buffer.alloc(8192, 0x00)],
       ["erased", Buffer.alloc(8192, 0xff)],
     ] as const) {
-      const report = await scanFirmwareArchitectureCandidates({
-        artifact: {
-          path: `/tmp/${label}.bin`,
-          sha256: "f".repeat(64),
-          bytes: buf.length,
-        },
-        prefixBytes: buf,
-      });
+      const report = await scanFixture(`/tmp/${label}.bin`, "f", buf);
       expect(report.status).toBe("unknown");
       expect(report.candidates).toEqual([]);
       expect(report.detectors).toHaveLength(FIRMWARE_DETECTOR_IDS.length);
@@ -563,26 +489,21 @@ describe("scanFirmwareArchitectureCandidates instruction census and controls", (
 
   it("keeps census margins non-negative when an unqualified single-opcode run has more raw hits than a qualified profile", async () => {
     const blob = Buffer.alloc(128, 0);
-    // 20 AArch64 `ret` words (single signature family -> unqualified)
     for (let i = 0; i < 20; i += 1) {
       blob.writeUInt32LE(0xd65f03c0, i * 4);
     }
-    // 4 PowerPC prologue/return groups = 12 qualifying hits across 3 signature families
     for (let g = 0; g < 4; g += 1) {
       const base = 80 + g * 12;
-      blob.writeUInt32BE(0x9421ffe0, base); // stwu r1, -32(r1)
-      blob.writeUInt32BE(0x7c0802a6, base + 4); // mflr r0
-      blob.writeUInt32BE(0x4e800020, base + 8); // blr
+      blob.writeUInt32BE(0x9421ffe0, base);
+      blob.writeUInt32BE(0x7c0802a6, base + 4);
+      blob.writeUInt32BE(0x4e800020, base + 8);
     }
 
-    const report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/ppc-with-ret-padding.bin",
-        sha256: "3".repeat(64),
-        bytes: blob.length,
-      },
-      prefixBytes: blob,
-    });
+    const report = await scanFixture(
+      "/tmp/ppc-with-ret-padding.bin",
+      "3",
+      blob,
+    );
 
     expect(firmwareArchitectureCandidatesSchema.safeParse(report).success).toBe(
       true,
@@ -604,20 +525,13 @@ describe("scanFirmwareArchitectureCandidates instruction census and controls", (
     const thumbOnly = Buffer.alloc(128, 0);
     for (let i = 0; i < 8; i += 1) {
       const off = i * 8;
-      thumbOnly.writeUInt16LE(0xb510, off); // push {r4, lr}
-      thumbOnly.writeUInt16LE(0xbf00, off + 2); // nop
-      thumbOnly.writeUInt16LE(0xbd10, off + 4); // pop {r4, pc}
-      thumbOnly.writeUInt16LE(0x4770, off + 6); // bx lr
+      thumbOnly.writeUInt16LE(0xb510, off);
+      thumbOnly.writeUInt16LE(0xbf00, off + 2);
+      thumbOnly.writeUInt16LE(0xbd10, off + 4);
+      thumbOnly.writeUInt16LE(0x4770, off + 6);
     }
 
-    const report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/thumb-fragment.bin",
-        sha256: "4".repeat(64),
-        bytes: thumbOnly.length,
-      },
-      prefixBytes: thumbOnly,
-    });
+    const report = await scanFixture("/tmp/thumb-fragment.bin", "4", thumbOnly);
 
     expect(report.candidates).toHaveLength(1);
     expect(report.candidates[0]).toMatchObject({
@@ -636,18 +550,15 @@ describe("scanFirmwareArchitectureCandidates instruction census and controls", (
     const rvCompressed = Buffer.alloc(128, 0);
     for (let i = 0; i < 10; i += 1) {
       const off = i * 4;
-      rvCompressed.writeUInt16LE(0x7179, off); // c.addi16sp sp, -32 (valid in RV32C and RV64C)
-      rvCompressed.writeUInt16LE(0x8082, off + 2); // c.jr ra (valid in RV32C and RV64C)
+      rvCompressed.writeUInt16LE(0x7179, off);
+      rvCompressed.writeUInt16LE(0x8082, off + 2);
     }
 
-    const report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/rv64-fragment.bin",
-        sha256: "5".repeat(64),
-        bytes: rvCompressed.length,
-      },
-      prefixBytes: rvCompressed,
-    });
+    const report = await scanFixture(
+      "/tmp/rv64-fragment.bin",
+      "5",
+      rvCompressed,
+    );
 
     expect(firmwareArchitectureCandidatesSchema.safeParse(report).success).toBe(
       true,
@@ -670,14 +581,7 @@ describe("scanFirmwareArchitectureCandidates instruction census and controls", (
       littleEndian: true,
       machine: 243, // EM_RISCV
     });
-    const elfReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/rv64-elf.bin",
-        sha256: "6".repeat(64),
-        bytes: rv64Elf.length,
-      },
-      prefixBytes: rv64Elf,
-    });
+    const elfReport = await scanFixture("/tmp/rv64-elf.bin", "6", rv64Elf);
     expect(elfReport.candidates[0]).toMatchObject({
       cpu_family: "riscv",
       word_size: 64,
@@ -692,7 +596,7 @@ describe("scanFirmwareArchitectureCandidates instruction census and controls", (
 describe("scanFirmwareArchitectureCandidates bounded window and sampling invariants", () => {
   it("detects headers straddling 1 MiB scan windows without scanning unbounded buffer suffixes", async () => {
     const uimage = buildUImage({
-      arch: 2, // arm
+      arch: 2,
       compression: 0,
       loadAddress: 0x80008000,
       entryPoint: 0x80008000,
@@ -705,10 +609,8 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
     });
 
     const buf = Buffer.alloc(2 * HEADER_SCAN_WINDOW_BYTES + 256, 0xff);
-    // Place 4-byte uImage magic across window 0 -> window 1 boundary (3 bytes in window 0, 1 byte in window 1)
     const straddleUImageOffset = HEADER_SCAN_WINDOW_BYTES - 3;
     uimage.copy(buf, straddleUImageOffset);
-    // Place 4-byte ELF magic across window 1 -> window 2 boundary (1 byte in window 1, 3 bytes in window 2)
     const straddleElfOffset = 2 * HEADER_SCAN_WINDOW_BYTES - 1;
     elf.copy(buf, straddleElfOffset);
 
@@ -733,14 +635,7 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
     expect(maxSubarrayLength).toBeLessThanOrEqual(HEADER_SCAN_WINDOW_BYTES + 4);
     expect(activeChecks).toBeGreaterThanOrEqual(4);
 
-    const fullReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/straddle.bin",
-        sha256: "7".repeat(64),
-        bytes: buf.length,
-      },
-      prefixBytes: buf,
-    });
+    const fullReport = await scanFixture("/tmp/straddle.bin", "7", buf);
     expect(fullReport.uimage_headers.total).toBe(1);
     expect(fullReport.elf_census.total_valid_headers).toBe(1);
     expect(fullReport.elf_census.tallies[0]?.sample_locations[0]?.start).toBe(
@@ -750,14 +645,14 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
 
   it("proposes CPU families declared past the 64-item uImage display sample and reports omitted vector-table locations honestly", async () => {
     const armUImage = buildUImage({
-      arch: 2, // arm
+      arch: 2,
       compression: 0,
       loadAddress: 0x80008000,
       entryPoint: 0x80008000,
       payload: Buffer.alloc(0),
     });
     const mipsUImage = buildUImage({
-      arch: 5, // mips
+      arch: 5,
       compression: 0,
       loadAddress: 0x80010000,
       entryPoint: 0x80010000,
@@ -768,17 +663,14 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
     for (let i = 0; i < MAX_RETAINED_UIMAGE_HEADERS; i += 1) {
       parts.push(armUImage);
     }
-    parts.push(mipsUImage); // Header #65 with a distinct CPU family
+    parts.push(mipsUImage);
     const multiUImageBlob = Buffer.concat(parts);
 
-    const uimageReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/65-uimages.bin",
-        sha256: "8".repeat(64),
-        bytes: multiUImageBlob.length,
-      },
-      prefixBytes: multiUImageBlob,
-    });
+    const uimageReport = await scanFixture(
+      "/tmp/65-uimages.bin",
+      "8",
+      multiUImageBlob,
+    );
     expect(uimageReport.uimage_headers.total).toBe(
       MAX_RETAINED_UIMAGE_HEADERS + 1,
     );
@@ -797,25 +689,17 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       MAX_RETAINED_UIMAGE_HEADERS - 16,
     );
 
-    // Build 10 valid 128-byte aligned Cortex-M vector tables within a 4 KiB image
     const totalTables = MAX_RETAINED_VECTOR_TABLES + 2;
     const vtImage = Buffer.alloc(4096, 0);
     for (let t = 0; t < totalTables; t += 1) {
       const vt = t * 128;
-      vtImage.writeUInt32LE(0x20020000, vt + 0); // Initial SP
-      vtImage.writeUInt32LE((0x08000800 + t * 16) | 1, vt + 4); // Reset
+      vtImage.writeUInt32LE(0x20020000, vt + 0);
+      vtImage.writeUInt32LE((0x08000800 + t * 16) | 1, vt + 4);
       vtImage.writeUInt32LE((0x08000804 + t * 16) | 1, vt + 8); // NMI
-      vtImage.writeUInt32LE((0x08000808 + t * 16) | 1, vt + 12); // HardFault
+      vtImage.writeUInt32LE((0x08000808 + t * 16) | 1, vt + 12);
     }
 
-    const vtReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/multi-vt.bin",
-        sha256: "9".repeat(64),
-        bytes: vtImage.length,
-      },
-      prefixBytes: vtImage,
-    });
+    const vtReport = await scanFixture("/tmp/multi-vt.bin", "9", vtImage);
     const vtDetector = vtReport.detectors.find(
       (d) => d.detector === "cortex-m-vector-table",
     );
@@ -837,21 +721,17 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
   });
 
   it("recognizes x86_64 leave;ret functions, keeps uImage ppc width unknown, and preserves MIPS n32 ELF declarations", async () => {
-    // 1. Headerless x86_64 functions using `push rbp; mov rbp, rsp` (55 48 89 e5) + `leave; ret` (c9 c3)
     const x64LeaveBlob = Buffer.alloc(128, 0x90);
     for (let i = 0; i < 5; i += 1) {
       const fn = i * 16;
       Buffer.from([0x55, 0x48, 0x89, 0xe5]).copy(x64LeaveBlob, fn);
       Buffer.from([0xc9, 0xc3]).copy(x64LeaveBlob, fn + 8);
     }
-    const x64Report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/x64-leave.bin",
-        sha256: "a".repeat(64),
-        bytes: x64LeaveBlob.length,
-      },
-      prefixBytes: x64LeaveBlob,
-    });
+    const x64Report = await scanFixture(
+      "/tmp/x64-leave.bin",
+      "a",
+      x64LeaveBlob,
+    );
     expect(x64Report.instruction_census.leader_profile_id).toBe("x86_64-le");
     expect(x64Report.candidates[0]).toMatchObject({
       cpu_family: "x86_64",
@@ -867,22 +747,17 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       meets_threshold: false,
     });
 
-    // Shared epilogues (`leave; ret` + `pop rbp/ebp; ret`) without width-specific prologues stay unknown.
     const endingsOnly = Buffer.alloc(128, 0x90);
     for (let i = 0; i < 6; i += 1) {
       Buffer.from([0xc9, 0xc3, 0x5d, 0xc3]).copy(endingsOnly, i * 8);
     }
-    const endingsReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/endings-only.bin",
-        sha256: "b".repeat(64),
-        bytes: endingsOnly.length,
-      },
-      prefixBytes: endingsOnly,
-    });
+    const endingsReport = await scanFixture(
+      "/tmp/endings-only.bin",
+      "b",
+      endingsOnly,
+    );
     expect(endingsReport.status).toBe("unknown");
 
-    // 2. U-Boot uImage with ih_arch = 7 (ppc) preserves unknown word_size rather than guessing 32-bit PowerPC.
     const ppcUImage = buildUImage({
       arch: 7, // IH_ARCH_PPC
       compression: 0,
@@ -890,14 +765,11 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       entryPoint: 0x0000_0000,
       payload: Buffer.alloc(16, 0),
     });
-    const ppcUImageReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/ppc.uimage",
-        sha256: "c".repeat(64),
-        bytes: ppcUImage.length,
-      },
-      prefixBytes: ppcUImage,
-    });
+    const ppcUImageReport = await scanFixture(
+      "/tmp/ppc.uimage",
+      "c",
+      ppcUImage,
+    );
     expect(ppcUImageReport.candidates[0]).toMatchObject({
       cpu_family: "powerpc",
       word_size: "unknown",
@@ -909,21 +781,13 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       },
     });
 
-    // 3. ELFCLASS32 MIPS n32 (EF_MIPS_ARCH_64R2 | EF_MIPS_ABI2 = 0x80000020) derives 64-bit ISA width and buckets separately from o32.
     const mipsN32 = buildMinimalElfHeader({
       elfClass: 32,
       littleEndian: false,
       machine: 8, // EM_MIPS
       flags: 0x8000_0020,
     });
-    const n32Report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/mips-n32.elf",
-        sha256: "d".repeat(64),
-        bytes: mipsN32.length,
-      },
-      prefixBytes: mipsN32,
-    });
+    const n32Report = await scanFixture("/tmp/mips-n32.elf", "d", mipsN32);
     expect(n32Report.elf_census.tallies[0]).toMatchObject({
       machine: 8,
       cpu_family: "mips",
@@ -953,14 +817,11 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       flags: 0x5000_1001, // EF_MIPS_ARCH_32 | EF_MIPS_ABI_O32 | EF_MIPS_NOREORDER
     });
     const mixedMips = Buffer.concat([mipsO32, Buffer.alloc(32, 0), mipsN32]);
-    const mixedMipsReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/mixed-mips-o32-n32.bin",
-        sha256: "e".repeat(64),
-        bytes: mixedMips.length,
-      },
-      prefixBytes: mixedMips,
-    });
+    const mixedMipsReport = await scanFixture(
+      "/tmp/mixed-mips-o32-n32.bin",
+      "e",
+      mixedMips,
+    );
     expect(mixedMipsReport.elf_census).toMatchObject({
       total_valid_headers: 2,
       distinct_buckets: 2,
@@ -972,21 +833,17 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       ),
     ).toBe(false);
 
-    // Contradictory ELF32 MIPS flags (EF_MIPS_ARCH_32 | EF_MIPS_ABI2) leave word_size unknown.
     const badMipsFlags = buildMinimalElfHeader({
       elfClass: 32,
       littleEndian: false,
       machine: 8,
       flags: 0x5000_0020,
     });
-    const badMipsReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/contradictory-mips.elf",
-        sha256: "f".repeat(64),
-        bytes: badMipsFlags.length,
-      },
-      prefixBytes: badMipsFlags,
-    });
+    const badMipsReport = await scanFixture(
+      "/tmp/contradictory-mips.elf",
+      "f",
+      badMipsFlags,
+    );
     expect(badMipsReport.candidates[0]).toMatchObject({
       cpu_family: "mips",
       word_size: "unknown",
@@ -995,24 +852,20 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
   });
 
   it("keeps MIPS instruction-census word_size unknown and separates ARM header ambiguity from A32 census mode", async () => {
-    // 1. Shared MIPS32/MIPS64 prologue/return encodings (`addiu $sp, $sp, -32` + `jr $ra`) keep word_size unknown.
     const mipsBeCode = Buffer.alloc(128, 0);
     const mipsLeCode = Buffer.alloc(128, 0);
     for (let i = 0; i < 6; i += 1) {
       const off = i * 12;
-      mipsBeCode.writeUInt32BE(0x27bdffe0, off); // addiu $sp, $sp, -32
-      mipsBeCode.writeUInt32BE(0x03e00008, off + 4); // jr $ra
+      mipsBeCode.writeUInt32BE(0x27bdffe0, off);
+      mipsBeCode.writeUInt32BE(0x03e00008, off + 4);
       mipsLeCode.writeUInt32LE(0x27bdffe0, off);
       mipsLeCode.writeUInt32LE(0x03e00008, off + 4);
     }
-    const mipsBeReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/mips-be-code.bin",
-        sha256: "1".repeat(64),
-        bytes: mipsBeCode.length,
-      },
-      prefixBytes: mipsBeCode,
-    });
+    const mipsBeReport = await scanFixture(
+      "/tmp/mips-be-code.bin",
+      "1",
+      mipsBeCode,
+    );
     expect(mipsBeReport.instruction_census.leader_profile_id).toBe("mips-be");
     expect(mipsBeReport.candidates[0]).toMatchObject({
       cpu_family: "mips",
@@ -1024,14 +877,11 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
         rizin_decoder_hint: null,
       },
     });
-    const mipsLeReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/mips-le-code.bin",
-        sha256: "2".repeat(64),
-        bytes: mipsLeCode.length,
-      },
-      prefixBytes: mipsLeCode,
-    });
+    const mipsLeReport = await scanFixture(
+      "/tmp/mips-le-code.bin",
+      "2",
+      mipsLeCode,
+    );
     expect(mipsLeReport.instruction_census.leader_profile_id).toBe("mips-le");
     expect(mipsLeReport.candidates[0]).toMatchObject({
       cpu_family: "mips",
@@ -1040,20 +890,16 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       raw_binary_support: { rizin_decoder_hint: null },
     });
 
-    // 2. Little-endian EM_ARM ELF headers and arm uImage headers do not distinguish ARM-state vs Thumb-state.
     const armLeElf = buildMinimalElfHeader({
       elfClass: 32,
       littleEndian: true,
       machine: 40, // EM_ARM
     });
-    const armElfReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/cortexm-or-a32.elf",
-        sha256: "3".repeat(64),
-        bytes: armLeElf.length,
-      },
-      prefixBytes: armLeElf,
-    });
+    const armElfReport = await scanFixture(
+      "/tmp/cortexm-or-a32.elf",
+      "3",
+      armLeElf,
+    );
     expect(armElfReport.candidates[0]).toMatchObject({
       cpu_family: "arm",
       isa_mode: "unknown",
@@ -1074,14 +920,11 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       entryPoint: 0x08000101,
       payload: Buffer.alloc(16, 0),
     });
-    const armUImageReport = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/arm.uimage",
-        sha256: "4".repeat(64),
-        bytes: armUImage.length,
-      },
-      prefixBytes: armUImage,
-    });
+    const armUImageReport = await scanFixture(
+      "/tmp/arm.uimage",
+      "4",
+      armUImage,
+    );
     expect(armUImageReport.candidates[0]).toMatchObject({
       cpu_family: "arm",
       isa_mode: "unknown",
@@ -1093,22 +936,14 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       },
     });
 
-    // 3. Explicit 32-bit ARM-state opcode censuses (`arm-a32-le`) still propose ARM-state raw-binary admission.
     const armA32Code = Buffer.alloc(128, 0);
     for (let i = 0; i < 5; i += 1) {
       const off = i * 12;
-      armA32Code.writeUInt32LE(0xe92d4010, off); // push {r4, lr}
-      armA32Code.writeUInt32LE(0xe8bd8010, off + 4); // pop {r4, pc}
-      armA32Code.writeUInt32LE(0xe12fff1e, off + 8); // bx lr
+      armA32Code.writeUInt32LE(0xe92d4010, off);
+      armA32Code.writeUInt32LE(0xe8bd8010, off + 4);
+      armA32Code.writeUInt32LE(0xe12fff1e, off + 8);
     }
-    const armA32Report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/a32.bin",
-        sha256: "5".repeat(64),
-        bytes: armA32Code.length,
-      },
-      prefixBytes: armA32Code,
-    });
+    const armA32Report = await scanFixture("/tmp/a32.bin", "5", armA32Code);
     expect(armA32Report.instruction_census.leader_profile_id).toBe(
       "arm-a32-le",
     );
@@ -1128,21 +963,13 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       },
     });
 
-    // 4. MIPS16 ELF headers (e_flags = 0x74001000) preserve isa_encoding: "mips16", bucket separately from standard 0x70001000, and leave isa_mode unknown
     const mips16Elf = buildMinimalElfHeader({
       elfClass: 32,
       littleEndian: false,
       machine: 8, // EM_MIPS
       flags: 0x7400_1000, // EF_MIPS_ARCH_32R2 | EF_MIPS_ARCH_ASE_M16 | EF_MIPS_ABI_O32
     });
-    const mips16Report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/mips16.elf",
-        sha256: "6".repeat(64),
-        bytes: mips16Elf.length,
-      },
-      prefixBytes: mips16Elf,
-    });
+    const mips16Report = await scanFixture("/tmp/mips16.elf", "6", mips16Elf);
     expect(mips16Report.elf_census.tallies[0]).toMatchObject({
       mips_declarations: {
         arch_bits: 32,
@@ -1171,14 +998,11 @@ describe("scanFirmwareArchitectureCandidates bounded window and sampling invaria
       Buffer.alloc(32, 0),
       mips16Elf,
     ]);
-    const mixedMips16Report = await scanFirmwareArchitectureCandidates({
-      artifact: {
-        path: "/tmp/mixed-mips16.bin",
-        sha256: "7".repeat(64),
-        bytes: mixedMips16.length,
-      },
-      prefixBytes: mixedMips16,
-    });
+    const mixedMips16Report = await scanFixture(
+      "/tmp/mixed-mips16.bin",
+      "7",
+      mixedMips16,
+    );
     expect(mixedMips16Report.elf_census.consensus).toBe("mixed");
   });
 });

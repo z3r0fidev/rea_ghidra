@@ -22,8 +22,27 @@ requires an absolute filesystem path and preserves that exact selection:
 
 ## Observations
 
-Complete delivery remains the default. For a dependency question, select the
-needed records on the first call instead of returning the complete graph:
+With `detail` omitted, the CLI and MCP sessions that retain Evidence and offer
+`inspect_analysis_view` return complete Evidence inline when it fits the
+[agent result budget](reference/limits-and-recovery.md#agent-result-budget),
+which defaults to 32,768 compact JSON bytes.
+
+For larger CLI results, the reply includes delivery facts and a summary when
+the summary fits. Use `delivery.next` to page retained Evidence with
+`rea inspect-analysis-view`. If the CLI cannot retain the result, use
+`delivery.rerun.retained` to save it or `delivery.rerun.complete` to print it
+inline on a new run.
+
+MCP retains larger results and returns a summary when it fits and can be
+retained. When the summary is withheld, MCP returns `resource_constraint`.
+Follow `details.reported_limits.agent_budget.next` to page the retained result.
+
+Use `--detail complete` on the CLI or `detail: "complete"` in MCP for full
+inline Evidence above the agent result budget. The MCP transport limit still
+applies. CLI `--detail summary` requires `--evidence_output`.
+
+For a dependency question, select the needed records on the first call instead
+of returning the complete graph:
 
 ```json
 {
@@ -64,8 +83,14 @@ Evidence file, without reopening the binary:
 Package filters accept exact `names`, `versions` and original `indices`; edge
 filters accept original edge `indices`, `from_indices` and `to_indices`.
 Filters intersect, and an empty filter array selects nothing. `offset` counts
-matching records; `limit` defaults to 64. Pages retain original indices scoped
-to the parent Evidence, selected fields, examined coverage and the next offset.
+matching records; `limit` defaults to 64. Pages may return fewer rows than
+`limit` to fit the analysis-view byte budget. Follow `coverage.next_offset` with
+the same filters and limit to continue; a single row that exceeds the view
+budget by itself is returned alone if it fits the adapter's response limit.
+If the filters and other page metadata exceed the budget even with no rows,
+the view returns a resource constraint error. Retry with fewer filter values.
+Pages retain original indices scoped to the parent Evidence, selected fields,
+examined coverage and the next offset.
 Default package fields omit dependency vectors; explicitly select
 `dependencies` to obtain direct references. No dependency path is traversed.
 
