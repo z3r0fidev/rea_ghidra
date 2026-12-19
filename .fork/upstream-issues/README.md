@@ -28,7 +28,4 @@ How the routing was decided:
 - 2026-12-02: #1 posted as a comment on existing issue morluto/rea#15316 (already fixed on the TS side by #15583; comment asks for bridge-side limits): https://github.com/morluto/rea/issues/15316#issuecomment-7363391229
 - 2026-12-02: #2 filed as morluto/rea#16160 (design: optional HTTP MCP authentication).
 - 2026-12-02: #5 filed as morluto/rea#16161 (bug: bridge pre-auth bounds).
-
-## Not yet filed
-
-- 2026-12-19: #6 drafted against upstream `5f08fc1f95` (NativeAOT producer test fixture stubs predate #13548). The suggested fix was verified locally (test passes 1/1). Test-fixture bug, so a public issue. Filing needs explicit approval.
+- 2026-12-19: #6 filed as morluto/rea#21593 (bug: NativeAOT producer test fixture stubs predate #13548; drafted against upstream `5f08fc1f95`, suggested fix verified locally). Labels were not applied because the account cannot set labels on morluto/rea.
