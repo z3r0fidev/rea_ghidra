@@ -26,7 +26,7 @@ _None._
 
 <!-- sync:done upstream=2c0741f48 -->
 
-- **Synced:** 2026-12-18 via merge commit `113a3d11a` (`git merge --no-ff upstream/main`, clean, no conflicts). Approved by the user. Pre-merge head tagged `pre-upstream-sync-2026-12-18` (`d2742af53`). The `upstream` remote was missing from this clone and was re-added fetch-only (push URL `DISABLED`).
+- **Synced:** 2026-12-18 via merge commit `113a3d11a` (`git merge --no-ff upstream/main`, clean, no conflicts). Approved by the user. Pre-merge head `d2742af53` was tagged `pre-upstream-sync-2026-12-18` as a rollback point; the local tag was deleted after the sync was confirmed (never pushed). The `upstream` remote was missing from this clone and was re-added fetch-only (push URL `DISABLED`).
 - **Range:** `0ce0bcf0f..2c0741f48` (2026-12-04 to 2026-12-19) · 4,353 commits (1,617 refactor, 1,097 fix, 832 test, 426 perf, 267 docs, 80 feat, 15 ci, 10 chore, 6 build) · 8,660 files changed (+654,338 / −294,005). Largest areas: `src/` (59%, `src/domain` 23%), `tests/` (27%), `scripts/` (8%).
 - **Tags/releases:** `rea-agents-7.1.0` (package version 7.0.0 → 7.1.0).
 - **Summary:** result-budget and paging work across many tools, offline inventories for more formats (Prefetch, PEF, Amiga Hunk, romfs, Cargo manifests, Python wheels, OpenAPI YAML), MCP discovery previews, browser `file:` capture and screenshot diffs, YARA-X support, a new Rizin real-provider workflow, and website fixes.
